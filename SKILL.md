@@ -91,6 +91,33 @@ authorization, transport and result handling; do not attribute it to any one
 platform stage. With eight samples, nearest-rank P95 is the maximum. See
 [README.md](README.md) for the measurement scope.
 
+### Live teaching: overlap narration with the tool request
+
+Use this rhythm by default for live, spoken walkthroughs:
+
+1. Decide the current target and confirm permission; dispatch the arrow tool
+   immediately as the explanation starts. Do not finish an entire explanation
+   or merely say "I'll mark it" and then wait before dispatching.
+2. While the request is in flight, explain the actual item and its purpose.
+   For example, when teaching Worker Details, explain GPU Mem Usage as the
+   worker's current used GPU memory while the arrow request is already running.
+   Do not say the arrow is visible or the action succeeded before confirmation.
+3. If the arrow has not arrived by the end of the explanation, pause briefly
+   for confirmation. Let the user see the confirmed arrow before moving to the
+   next item; avoid replacing a still-awaited marker with the next one.
+4. When observable, record decision/dispatch time, actual narration start and
+   end, and annotation confirmation time separately. Observe any extra wait
+   after the explanation for later review and reduce it where practical,
+   without prescribing a fixed time or making it an acceptance criterion.
+   If actual speech timestamps are unavailable, say so; do not fabricate
+   them or substitute the tool duration for the observed waiting time.
+
+If the user pauses, interrupts or stops the walkthrough, pause subsequent
+actions. With explicit authorization for low-risk navigation, continue the
+explanation while initiating the next verified click; indicating a target
+is not itself permission to click. Never pre-send an action for a changing
+or unverified target, and never blindly replay a click.
+
 ### 2. Mouse operation acceleration (reusable practice)
 
 Annotation alone never authorizes a click. If the user separately requests an
