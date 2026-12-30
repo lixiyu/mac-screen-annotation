@@ -5,7 +5,15 @@ description: Draw temporary arrows directly on Ego Lite web pages, or arrows, ou
 
 # mac-screen-annotation
 
-## Fast path: Ego Lite web pages
+## Ego Lite optimization initiative
+
+There are two independent acceleration tracks: annotation drawing and actual
+mouse operation. The webpage arrow is the completed Beta; reusable web
+targeting, visibility and layout-following logic for rectangle, ellipse and
+text annotations is planned, not yet implemented or benchmarked. Use the native
+fallback for those shapes today.
+
+### 1. Annotation drawing acceleration (arrow Beta)
 
 For visible web-page menus and buttons, use the already selected Ego Lite Page;
 do not run the native screen-list/validate/show sequence. After identifying the
@@ -64,7 +72,26 @@ point or actively changing page, re-observe the actual target and use the native
 desktop fallback; never reuse the old point.
 Do not click the underlying target. Keep the relevant page visible for the user.
 
-## Separately requested Ego Lite actions
+The measured end-to-end tool latency for arrows on a dedicated static page fell
+from P50 37.23 s to 9.03 s (4.12× faster, 75.75% less) and P95 42.18 s to
+13.08 s, comparing three actual native executor requests with one web request,
+including tool scheduling, round trips and verified result returns. Of 21
+attempted matched pairs, 20 passed structural checks; one was separately
+reported as a mismatch because the browser window moved between displays.
+Native verification was structural only (screen-recording permission was
+unavailable); a separate browser screenshot verified web-arrow pixels. Do not
+describe these checks as equivalent full-screen pixel verification. The
+roughly 100× local command execution gain is a supplementary diagnostic, not
+the end-to-end improvement. Eight additional matched pairs measured P50/P95
+9.312/10.636 s for the full arrow request, and 8.892/11.158 s for an empty
+command using the same executor. The local arrow CLI P50 was 115.6 ms and
+the in-page part was 22.4 ms; paired full-minus-local remaining time was
+P50/P95 9.209/10.530 s. This remaining time includes uninstrumented orchestration,
+authorization, transport and result handling; do not attribute it to any one
+platform stage. With eight samples, nearest-rank P95 is the maximum. See
+[README.md](README.md) for the measurement scope.
+
+### 2. Mouse operation acceleration (reusable practice)
 
 Annotation alone never authorizes a click. If the user separately requests an
 actual webpage operation, use the official `ego-browser` Skill and native Page
@@ -122,7 +149,15 @@ identity validation: in a separate 240-case dynamic stress test on the Mac, the
 original helper misclicked 64 times; native selector dispatch reduced this to 7,
 not zero. A generic success toast could mask the wrong record. These are synthetic
 stress results, not ordinary website error rates. The experimental helper therefore
-remains disabled; the official one-round workflow is the practical improvement.
+remains disabled; the official one-round workflow is the practical default.
+Five new matched groups (15/15 verified operations) measured actual
+executor request-to-verified-response P50/P95: old three-request workflow
+30.713/35.846 s; official single-round SDK 9.094/10.055 s; experimental
+single-round helper 9.433/9.644 s. The official workflow reduced median
+latency by 70.39% versus the old workflow. The helper did not beat the
+official median and remains disabled. With five samples, nearest-rank P95
+is the maximum; three prior groups are retained separately and not pooled
+into this result.
 Before proposing another performance optimization, read the official current
 Skill first, compare with its recommended single-round workflow under matched
 conditions, and independently audit actual events and result identity. The
@@ -136,8 +171,8 @@ three calls, 204.89 ms for the official single round, and 136.95 ms for the
 experimental helper). Do not extrapolate a local 30% saving to user-perceived
 speed or claim acceptance without measured tool-level end-to-end gains; human
 speech/understanding and perception are separate unless explicitly measured.
-See `ego-lite-single-action/FINAL-REPORT.md` for measurements, rejected
-alternatives, and preserved evidence.
+The experimental measurements and rejected alternatives are retained in the
+local experiment records; they are not part of this distributed skill.
 
 ## Native desktop fallback
 
