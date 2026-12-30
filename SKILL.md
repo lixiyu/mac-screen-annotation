@@ -17,19 +17,25 @@ console.log(await pointAt(page, { text: "Launch Model" }));
 ```
 
 Use the observed exact visible text, or a unique CSS selector (`{selector: "..."}`).
-A nonempty visible label takes priority over aria-label and title, and a text
-match must keep its original label source. Textless controls may use auxiliary
+A nonempty DOM-rendered text label takes priority over aria-label and title, and
+a text match must keep its original label source. DOM text is not pixel-perfect
+visible text: detectable generated wording (including possible prefix/DOM/suffix
+combinations), transparent text or clipped screen-reader fragments that may overlap the requested name are unverifiable.
+Do not force an old text label even with a selector. Re-observe the actual
+control and use an explicit selector/state condition (e.g. `#act:not(.confirm)`). Textless controls may use auxiliary
 labels; when an icon has visible glyph text instead, prefer a unique selector.
 Default text lookup includes native button, submit and reset inputs. If a matching
 set contains a visible native control with an uninspectable UA default or CSS-
-transformed label, text lookup refuses to guess; use a unique selector instead.
+transformed label, or a value label with fully transparent color/fill or zero
+font size, text lookup refuses to guess; use a unique selector instead.
 When both are verifiable, combine selector and exact current text for controls
 whose function may change: `{selector: "#edit", text: "Edit"}`. Uniqueness is rechecked
 before painting and before reporting initial success; later tracking follows the
 verified original node. Potentially visible same-name controls still count even
 when their geometry or hit testing cannot support a safe mark. A boxless
 display:contents ancestor alone cannot establish invisibility through opacity
-or content-visibility. Narrow the selector instead of assuming the undrawable
+or content-visibility; a non-atomic inline layer's content-visibility may also
+leave descendants visible. Narrow the selector instead of assuming the undrawable
 item is hidden; a verified unique selector is especially useful on long lists.
 For an icon or canvas target already confirmed from a screenshot, pass viewport
 CSS coordinates (`{x: 420, y: 260}`). New calls clear the previous mark; a failed
@@ -38,8 +44,9 @@ are clickable only at their own gray ×. They disappear if the original match ch
 the browser cannot confirm painted visibility, or the target becomes unsafe,
 when closed, or on page navigation. The visibility check is intentionally
 conservative, requires at least 4 CSS px per visible dimension and 10% intersecting
-area, and rejects arbitrary CSS clips. Rectangular overflow and paint containment (including explicit body containment)
-are rechecked using fractional geometry on each follow frame. The close control avoids adjacent buttons,
+area, and rejects arbitrary CSS clips. Rectangular overflow and paint containment are rechecked using fractional
+geometry on each follow frame, including body overflow when the root overflow
+is not visible. The close control avoids adjacent buttons,
 labels and switch/checkbox/radio controls. It may refuse partially obscured,
 translucent, or transformed targets. Native top-layer dialogs and unsupported or uncertain web targets should
 use the native desktop fallback.
@@ -56,6 +63,81 @@ controls; raw points are only for directly observed, static content. For an inte
 point or actively changing page, re-observe the actual target and use the native
 desktop fallback; never reuse the old point.
 Do not click the underlying target. Keep the relevant page visible for the user.
+
+## Separately requested Ego Lite actions
+
+Annotation alone never authorizes a click. If the user separately requests an
+actual webpage operation, use the official `ego-browser` Skill and native Page
+SDK by default, not this annotation tool. For a normal reversible operation,
+observe the current page and identify the unique, current target; then use one
+browser round for **one click, verify its expected result, and return the current
+viewport snapshot**. Do not delegate multiple consecutive actions or let local
+code choose the next operation. The next decision remains with the agent.
+
+The concrete improvement follows the fast arrow path above: use the existing
+Page directly instead of making separate tool calls to locate screen coordinates,
+move/click, and read back the result. Once the target has been observed (an unknown
+target still needs observation), the native `page.click` resolves its current
+semantic locator and performs the click. The SDK then waits for the expected
+page state and returns a snapshot, all inside **one `ego-browser nodejs` command**.
+Do not simulate a second mouse movement or hold a stale coordinate.
+
+For example, after observing the intended row and its actual record ID, and
+confirming that the expected result is not already present, the following
+illustrative operation uses the SDK methods verified on the real Mac:
+
+```bash
+ego-browser nodejs <<'EOF'
+const task = await useTaskSpace("existing task name");
+const page = task.page("p1");
+await page.click("button[data-record-id='A']", { label: "Open record A", timeout: 1000 });
+await page.waitForFunction(
+  (expected) => document.querySelector("#record-detail")?.innerText.trim() === expected,
+  "Record A opened",
+  { timeout: 1000 },
+);
+console.log(await page.snapshot());
+EOF
+```
+
+Replace the example task, page, locator and result condition with freshly
+observed values; prefer the current unique snapshot reference where applicable.
+Use an identity-specific visible result (not a generic successful toast) and a
+bounded wait. If there is ambiguity, unexpected identity or geometry change,
+occlusion, takeover, or uncertainty, stop and re-observe. Do not replay an uncertain
+click, force an obscured target, or use the annotation as permission for an
+irreversible or high-impact action. Follow the existing confirmation rules and
+preserve user control and reading context. The SDK click is not a guarantee of
+atomic identity verification on dynamic pages; where a target could change
+before the click, do not force the action.
+
+Do not enable `ego-lite-single-action/` experimental helpers or page-input
+interception as a default operation path. The first optimization compared with
+an unnecessarily slow three-call baseline. On the real Mac, 100 matched synthetic
+operations per method gave P95 295.36 ms (three calls), 228.58 ms (candidate
+single-call helper), and 208.00 ms (official single round). All 300 ordinary
+operations passed the event audit, but the helper was 9.89% slower than the fair
+official baseline. The bespoke coordinate click also moved the mouse again after
+identity validation: in a separate 240-case dynamic stress test on the Mac, the
+original helper misclicked 64 times; native selector dispatch reduced this to 7,
+not zero. A generic success toast could mask the wrong record. These are synthetic
+stress results, not ordinary website error rates. The experimental helper therefore
+remains disabled; the official one-round workflow is the practical improvement.
+Before proposing another performance optimization, read the official current
+Skill first, compare with its recommended single-round workflow under matched
+conditions, and independently audit actual events and result identity. The
+primary performance acceptance metric is **end-to-end tool-operation latency**:
+start when the target is determined and the agent sends the first tool request;
+stop when the agent receives the verified completion/result. Include every tool
+scheduling delay, round trip, and response return in the measured interval.
+Report both P50 and P95 alongside accuracy and safety. Local Mac CLI timing is
+only a supplementary diagnostic (100 matched samples had P50 209.56 ms for
+three calls, 204.89 ms for the official single round, and 136.95 ms for the
+experimental helper). Do not extrapolate a local 30% saving to user-perceived
+speed or claim acceptance without measured tool-level end-to-end gains; human
+speech/understanding and perception are separate unless explicitly measured.
+See `ego-lite-single-action/FINAL-REPORT.md` for measurements, rejected
+alternatives, and preserved evidence.
 
 ## Native desktop fallback
 

@@ -69,6 +69,19 @@ export async function pointAt(page, target = {}) {
         end:Math.min(last,clientStart+size-(gutter ? .5 : 0))
       };
     }
+    // A boxless layer does not paint; content-visibility also does not
+    // reliably suppress descendants of an ordinary non-atomic inline box.
+    // Native rendered visibility remains the final drawing authority.
+    function hiddenByPaintLayer(s) {
+      return s.display!=='contents'&&
+        (Number(s.opacity)===0||(s.display!=='inline'&&s.contentVisibility==='hidden'));
+    }
+    function bodyOwnOverflow() {
+      const root=getComputedStyle(document.documentElement);
+      // Body overflow propagates to the viewport when both root axes are
+      // visible. Otherwise the body retains its own overflow clip.
+      return root.overflowX!=='visible'||root.overflowY!=='visible';
+    }
     function targetRect(el) {
       if (!el?.isConnected || topLayerPresent()) return null;
       const b = el.getBoundingClientRect();
@@ -81,7 +94,7 @@ export async function pointAt(page, target = {}) {
         // Its opacity/content-visibility/clip cannot establish that the
         // descendant is hidden; visibility inheritance is checked above.
         if(s.display==='contents')continue;
-        if(Number(s.opacity)===0||s.contentVisibility==='hidden')return null;
+        if(hiddenByPaintLayer(s))return null;
         // Arbitrary CSS clip shapes may expose only a tiny or disjoint region
         // while leaving the element's ordinary bounding box unchanged.
         // Prefer a native fallback rather than guess the usable shape.
@@ -89,11 +102,15 @@ export async function pointAt(page, target = {}) {
         if(n!==el && n!==document.documentElement) {
           // Paint containment clips descendants even with overflow:visible.
           // Keep the 4px geometric floor independent of IO ratio callbacks.
-          const paintClip=/(^|\s)(paint|strict|content)(\s|$)/.test(s.contain)||s.contentVisibility==='auto';
-          // Ordinary body overflow can propagate to the viewport; an
-          // explicit body paint-containment box still clips descendants.
-          const clipX=paintClip||(n!==document.body&&/^(auto|scroll|hidden|clip)$/.test(s.overflowX));
-          const clipY=paintClip||(n!==document.body&&/^(auto|scroll|hidden|clip)$/.test(s.overflowY));
+          const paintClip=s.display!=='inline'&&
+            (/(^|\s)(paint|strict|content)(\s|$)/.test(s.contain)||s.contentVisibility==='auto');
+          const overflowX=/^(auto|scroll|hidden|clip)$/.test(s.overflowX);
+          const overflowY=/^(auto|scroll|hidden|clip)$/.test(s.overflowY);
+          // Body overflow may propagate to the viewport, but a non-visible
+          // root overflow leaves the body with its own rectangular clip.
+          const ownOverflow=n!==document.body||((overflowX||overflowY)&&bodyOwnOverflow());
+          const clipX=paintClip||(ownOverflow&&overflowX);
+          const clipY=paintClip||(ownOverflow&&overflowY);
           if(clipX||clipY){
             const a=n.getBoundingClientRect();
             if(clipX){
@@ -129,7 +146,7 @@ export async function pointAt(page, target = {}) {
         if(s.display==='none')return false;
         // Boxless ancestors cannot hide their rendered descendants by
         // opacity or content-visibility alone.
-        if(s.display!=='contents'&&(Number(s.opacity)===0||s.contentVisibility==='hidden'))return false;
+        if(hiddenByPaintLayer(s))return false;
       }
       if(selfStyle.visibility==='visible'){
         if(inViewport(el.getBoundingClientRect()))return true;
@@ -197,12 +214,73 @@ export async function pointAt(page, target = {}) {
       }
       return {source:null,label:''};
     }
+    // innerText is not a pixel-level visible label: it can include visually
+    // hidden accessibility text and omit CSS-generated text. Inspect those
+    // readily detectable cases, but never reconstruct an uncertain name as
+    // a successful match. Only treat plausible name overlaps as unresolved
+    // so an unrelated decorative control cannot block every menu lookup.
+    function zeroTextColor(value) {
+      const v=String(value||'').trim().toLowerCase();
+      return v==='transparent'||/^rgba\([^)]*,\s*0(?:\.0+)?\)$/.test(v)||/\/\s*0(?:\.0+)?%?\)$/.test(v);
+    }
+    function textPaintHidden(s) {
+      return zeroTextColor(s.color)||zeroTextColor(s.webkitTextFillColor)||parseFloat(s.fontSize)===0;
+    }
+    function visibleLabelRisk(e,label,wanted) {
+      // Native buttons have a value-backed painted label, not child text.
+      // Recheck its own text paint before skipping DOM fragment inspection.
+      if(e.tagName==='INPUT')
+        return label.source==='visible-value'&&label.label===wanted&&textPaintHidden(getComputedStyle(e));
+      const hidden=[],generatedBefore=[],generatedAfter=[];
+      for(const node of [e,...e.querySelectorAll('*')]){
+        if(node.namespaceURI!=='http://www.w3.org/1999/xhtml')continue;
+        const s=getComputedStyle(node);
+        if(s.display==='none'||s.visibility!=='visible')continue;
+        const fragment=norm(node.innerText);
+        const boxless=s.display==='contents';
+        const textHidden=textPaintHidden(s);
+        const visuallyHidden=(!boxless&&(hiddenByPaintLayer(s)||s.clipPath!=='none'||s.clip!=='auto'))||textHidden;
+        // Whole-target clips already have a separate drawing/ambiguity rule;
+        // hidden *text fragments* are what makes the DOM label uncertain.
+        if(fragment&&((node!==e&&visuallyHidden)||textHidden))hidden.push(fragment);
+        if(!boxless&&hiddenByPaintLayer(s))continue;
+        for(const pseudo of ['::before','::after']){
+          const p=getComputedStyle(node,pseudo),content=p.content;
+          if(p.display==='none'||p.visibility!=='visible'||Number(p.opacity)===0||
+             content==='none'||content==='normal'||!content)continue;
+          // Chromium serializes rendered attr()/literal content as quoted
+          // text; do not interpret images as textual labels.
+          if(/^url\(/i.test(content))continue;
+          const name=norm(content.replace(/^["']|["']$/g,''));
+          if(name&&(/[\p{L}\p{N}]/u.test(name)||name===wanted))
+            (pseudo==='::before'?generatedBefore:generatedAfter).push(name);
+        }
+      }
+      if(!hidden.length&&!generatedBefore.length&&!generatedAfter.length)return false;
+      // Raw labels, individual generated fragments and plausible joined
+      // prefixes + DOM text + suffixes are *possible* overlap only. A
+      // reconstructed name can block uniqueness but never grant drawing.
+      const alternatives=[label.label,...generatedBefore,...generatedAfter];
+      let stripped=label.label;
+      for(const fragment of hidden)stripped=norm(stripped.replace(fragment,' '));
+      alternatives.push(stripped);
+      for(const middle of [label.label,stripped])
+        alternatives.push(norm([...generatedBefore,middle,...generatedAfter].join(' ')));
+      const compact=s=>s.replace(/\s+/g,'');
+      return alternatives.some(v=>v===wanted||v.includes(wanted)||
+        (compact(wanted)&&compact(v).includes(compact(wanted))));
+    }
+    function inViewport(e) {
+      const b=e.getBoundingClientRect();
+      return b.width>0&&b.height>0&&b.right>0&&b.bottom>0&&
+        b.left<innerWidth&&b.top<innerHeight;
+    }
     let labelSource=null;
     const matchesIdentity=e=>{
       if(!e.matches(selector||defaultSelector))return false;
       if(text==null)return true;
       const current=textLabel(e);
-      return current.source===labelSource&&current.label===norm(text);
+      return current.source===labelSource&&current.label===norm(text)&&!visibleLabelRisk(e,current,norm(text));
     };
     // Chromium's visibility observer detects painted occlusion even when
     // the covering layer is pointer-events:none. It is conservative.
@@ -233,20 +311,32 @@ export async function pointAt(page, target = {}) {
       try { list=[...document.querySelectorAll(selector||defaultSelector)]; }
       catch { return {reason:'invalid-selector'}; }
       const matches=[];
-      let unresolved=0;
+      let unresolved=0,unreadable=0;
+      const wanted=norm(text);
       for(const e of list){
         const label=text==null?null:textLabel(e);
         const unknownNativeLabel=label?.source==='unverifiable-native';
-        if(text!=null&&!unknownNativeLabel&&label.label!==norm(text))continue;
+        const exact=text==null||label.label===wanted;
+        let risky=false;
+        // A different raw DOM label can still display the requested name
+        // through generated or hidden fragments. Inspect visible candidates
+        // without scanning descendants of unrelated offscreen plain controls.
+        if(text!=null&&!unknownNativeLabel&&!exact){
+          if(!inViewport(e)&&(!e.children.length||!possiblyVisible(e)))continue;
+          risky=visibleLabelRisk(e,label,wanted);
+          if(!risky)continue;
+        }
         const r=targetRect(e);
         const drawable=!!r&&[[.5,.5],[.15,.5],[.85,.5],[.5,.15],[.5,.85]].some(([u,v])=>
           hitTarget(e,r.left+(r.right-r.left)*u,r.top+(r.bottom-r.top)*v,true));
         if(!drawable&&!possiblyVisible(e))continue;
         if(unknownNativeLabel)unresolved++;
+        else if(risky||(text!=null&&visibleLabelRisk(e,label,wanted)))unreadable++;
         else matches.push({el:e,source:label?.source??null,drawable});
       }
       if(matches.length>1)return {reason:'ambiguous',matches:matches.length};
       if(unresolved)return {reason:'unverifiable-native-label',matches:matches.length,unresolved};
+      if(unreadable)return {reason:'unverifiable-visible-label',matches:matches.length,unresolved:unreadable};
       if(matches.length!==1||!matches[0].drawable)return {reason:'not-visible',matches:matches.length};
       return matches[0];
     }

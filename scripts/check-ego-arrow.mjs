@@ -64,6 +64,112 @@ try{
   await waitRemoved();
   await page.evaluate(()=>document.querySelector('#edit').textContent='Edit');
   console.log('PASS semantic identity after text change');
+  // CSS can change actual button wording without changing its DOM text.
+  await page.evaluate(()=>{
+    const style=document.createElement('style');style.id='generated-label-style';
+    style.textContent='#generated-act{position:fixed;left:280px;top:50px;width:160px;height:48px}#generated-act.confirm>span{opacity:0}#generated-act.confirm::after{content:attr(data-action);position:absolute;inset:0;line-height:46px;color:#222}';
+    const e=document.createElement('button');e.id='generated-act';e.dataset.action='Delete generated';e.innerHTML='<span>Edit generated</span>';
+    document.head.append(style);document.body.append(e);
+  });
+  r=await pointAt(page,{selector:'#generated-act',text:'Edit generated'});assert(r.ok,'ordinary generated fixture initially missing');
+  await page.evaluate(()=>document.getElementById('generated-act').classList.add('confirm'));
+  await waitRemoved();
+  assert(await page.evaluate(()=>{
+    const e=document.getElementById('generated-act');
+    return getComputedStyle(e.firstElementChild).opacity==='0'&&getComputedStyle(e,'::after').content.includes('Delete generated')&&e.innerText.includes('Edit generated');
+  }),'generated replacement fixture did not actually change rendering');
+  for(const request of [{text:'Edit generated'},{selector:'#generated-act',text:'Edit generated'},{text:'Delete generated'},{selector:'#generated-act',text:'Delete generated'}]){
+    r=await pointAt(page,request);assert(!r.ok&&r.reason==='unverifiable-visible-label'&&!await get(),'generated wording falsely verified '+JSON.stringify({request,r}));
+  }
+  // A second visible Delete must not be selected by ignoring generated text.
+  await page.evaluate(()=>{
+    const e=document.createElement('button');e.id='plain-delete-generated';e.textContent='Delete generated';
+    Object.assign(e.style,{position:'fixed',left:'280px',top:'125px',width:'160px',height:'48px'});
+    document.body.append(e);document.getElementById('generated-act').style.color='transparent';
+  });
+  r=await pointAt(page,{text:'Delete generated'});assert(!r.ok&&r.reason==='unverifiable-visible-label'&&r.unresolved===1&&!await get(),'generated replacement with transparent root was ignored');
+  r=await pointAt(page,{selector:'#plain-delete-generated',text:'Delete generated'});assert(r.ok,'unrelated generated control blocked explicit ordinary selector');
+  r=await pointAt(page,{selector:'#generated-act'});assert(r.ok,'explicit observed selector-only fallback failed');
+  await page.evaluate(()=>{
+    const e=document.getElementById('generated-act');e.classList.remove('confirm');e.style.color='';e.firstElementChild.textContent='Delete generated';
+    document.getElementById('plain-delete-generated').remove();
+  });
+  r=await pointAt(page,{text:'Delete generated'});assert(r.ok,'normal actual DOM replacement no longer verifiable');
+  r=await pointAt(page,{text:'Edit generated'});assert(!r.ok&&!await get(),'old normal label falsely matched after actual replacement');
+  await page.evaluate(()=>{document.getElementById('generated-act').remove();document.getElementById('generated-label-style').remove();});
+  console.log('PASS generated CSS wording/transparent stale text rejects old and new unverifiable labels; real DOM change and explicit selectors still work');
+  // A visible name can be split across CSS and DOM fragments. Reconstructed
+  // combinations establish possible ambiguity, never a successful target.
+  for(const sample of [
+    {base:'删除',before:'永久',after:'',wanted:'永久删除'},
+    {base:'永久',before:'',after:'删除',wanted:'永久删除'},
+    {base:'久删',before:'永',after:'除',wanted:'永久删除'},
+    {base:'消息',before:'',after:' (3)',wanted:'消息 (3)'}
+  ]){
+    for(const upperGenerated of [true,false]){
+      await page.evaluate(({sample,upperGenerated})=>{
+        const style=document.createElement('style');style.id='composition-style';
+        style.textContent='#composition-generated::before{content:attr(data-before)}#composition-generated::after{content:attr(data-after)}';
+        const gen=document.createElement('button');gen.id='composition-generated';gen.textContent=sample.base;gen.dataset.before=sample.before;gen.dataset.after=sample.after;
+        const plain=document.createElement('button');plain.id='composition-plain';plain.textContent=sample.wanted;
+        const other=document.createElement('button');other.id='composition-other';other.textContent='Unrelated composition action';
+        for(const [e,top] of [[gen,upperGenerated?50:125],[plain,upperGenerated?125:50],[other,200]])
+          Object.assign(e.style,{position:'fixed',left:'280px',top:top+'px',width:'160px',height:'48px'});
+        document.head.append(style);document.body.append(gen,plain,other);
+      },{sample,upperGenerated});
+      const painted=await page.evaluate(()=>new Promise(resolve=>{
+        const gen=document.getElementById('composition-generated'),plain=document.getElementById('composition-plain');
+        const entries=new Map();
+        const observer=new IntersectionObserver(batch=>{
+          for(const entry of batch)entries.set(entry.target.id,{visible:entry.isVisible,ratio:entry.intersectionRatio});
+          if(entries.size===2){observer.disconnect();resolve({
+            base:gen.innerText,before:getComputedStyle(gen,'::before').content,
+            after:getComputedStyle(gen,'::after').content,entries:[...entries.values()]
+          });}
+        },{trackVisibility:true,delay:100});
+        observer.observe(gen);observer.observe(plain);
+      }));
+      assert(painted.base===sample.base&&painted.before.includes(sample.before)&&painted.after.includes(sample.after)&&painted.entries.every(x=>x.visible&&x.ratio===1),'composition fixture did not present both painted controls: '+JSON.stringify({sample,painted}));
+      r=await pointAt(page,{text:sample.wanted});
+      assert(!r.ok&&r.reason==='unverifiable-visible-label'&&r.matches===1&&r.unresolved===1&&!await get(),'CSS composite same name falsely unique: '+JSON.stringify({sample,upperGenerated,r}));
+      r=await pointAt(page,{selector:'#composition-generated',text:sample.wanted});
+      assert(!r.ok&&r.reason==='unverifiable-visible-label'&&!await get(),'inferred composite name became a verified target');
+      r=await pointAt(page,{selector:'#composition-plain',text:sample.wanted});assert(r.ok,'explicit plain selector with verified text failed');await checkTip('composition-plain');
+      r=await pointAt(page,{text:'Unrelated composition action'});assert(r.ok,'unrelated generated decoration blocked ordinary target');await checkTip('composition-other');
+      await page.evaluate(()=>{
+        for(const id of ['composition-generated','composition-plain','composition-other','composition-style'])document.getElementById(id).remove();
+      });await waitRemoved();
+    }
+  }
+  console.log('PASS eight CSS prefix/suffix/dual pseudo/badge same-name cases reject, selector disambiguation and unrelated controls remain usable');
+
+  // A clipped screen-reader-only label fragment can inflate innerText while
+  // the two controls have the same visible label.
+  await page.evaluate(()=>{
+    for(const [id,top] of [['sr-upper',50],['sr-lower',125]]){
+      const e=document.createElement('button');e.id=id;e.textContent='Save visible';
+      Object.assign(e.style,{position:'fixed',left:'280px',top:top+'px',width:'160px',height:'48px'});document.body.append(e);
+    }
+  });
+  for(const id of ['sr-upper','sr-lower']){
+    await page.evaluate(id=>{
+      const e=document.createElement('span');e.id='sr-fragment';e.textContent='Current project';
+      Object.assign(e.style,{position:'absolute',clip:'rect(0px,0px,0px,0px)',width:'1px',height:'1px',overflow:'hidden',whiteSpace:'nowrap'});
+      document.getElementById(id).append(e);
+    },id);
+    assert(await page.evaluate(id=>document.getElementById(id).innerText.includes('Current project'),id),'screen reader detail not included in DOM innerText');
+    r=await pointAt(page,{text:'Save visible'});
+    assert(!r.ok&&r.reason==='unverifiable-visible-label'&&r.matches===1&&r.unresolved===1&&!await get(),'clipped screen-reader label gave false uniqueness: '+JSON.stringify(r));
+    const other=id==='sr-upper'?'sr-lower':'sr-upper';
+    r=await pointAt(page,{selector:'#'+other,text:'Save visible'});assert(r.ok,'plain explicit label unexpectedly refused');
+    r=await pointAt(page,{selector:'#'+id});assert(r.ok,'observed selector-only accessible-label fallback refused');
+    await page.evaluate(()=>document.getElementById('sr-fragment').style.display='none');
+    r=await pointAt(page,{text:'Save visible'});assert(!r.ok&&r.reason==='ambiguous'&&r.matches===2&&!await get(),'display-none detail comparison no longer ambiguous');
+    await page.evaluate(()=>document.getElementById('sr-fragment').remove());
+  }
+  await page.evaluate(()=>{document.getElementById('sr-upper').remove();document.getElementById('sr-lower').remove();});
+  console.log('PASS screen-reader-only visually clipped text cannot erase same-name visual candidates, both positions');
+
   // Visible text is authoritative: stale metadata cannot resurrect an old
   // human-facing name, either during following or in a fresh lookup.
   for(const attribute of ['title','aria-label']){
@@ -107,6 +213,48 @@ try{
   assert(!r.ok&&!await get(),'old input button auxiliary label matched');
   await page.evaluate(()=>document.querySelector('#input-edit').remove());
   console.log('PASS native input button value overrides stale metadata');
+  // Native value labels are not known-visible merely because the input has
+  // a visible border/background. Their own glyph paint must remain readable.
+  for(const type of ['button','submit','reset']){
+    for(const appearance of ['auto','none']){
+      await page.evaluate(({type,appearance})=>{
+        const e=document.createElement('input');e.id='native-paint-target';e.type=type;e.value='Native painted edit';
+        Object.assign(e.style,{position:'fixed',left:'280px',top:'50px',width:'160px',height:'48px',appearance});
+        document.body.append(e);
+      },{type,appearance});
+      const q={selector:'#native-paint-target',text:'Native painted edit'};
+      for(const [property,value] of [['color','transparent'],['webkitTextFillColor','transparent'],['fontSize','0px']]){
+        r=await pointAt(page,q);assert(r.ok,'initial visible native button failed: '+JSON.stringify({type,appearance,property,r}));
+        await page.evaluate(({property,value})=>{document.getElementById('native-paint-target').style[property]=value;},{property,value});
+        const observed=await page.evaluate(property=>new Promise(resolve=>{
+          const e=document.getElementById('native-paint-target'),style=getComputedStyle(e);
+          const observer=new IntersectionObserver(([entry])=>{
+            observer.disconnect();resolve({value:e.value,computed:style[property],visible:entry.isVisible,ratio:entry.intersectionRatio});
+          },{trackVisibility:true,delay:100});observer.observe(e);
+        }),property);
+        assert(observed.value==='Native painted edit'&&observed.visible&&observed.ratio===1&&
+          (property==='fontSize'?observed.computed==='0px':observed.computed==='rgba(0, 0, 0, 0)'||observed.computed==='transparent'),
+          'native transparent value fixture not actually rendered as a visible box with hidden text: '+JSON.stringify({type,appearance,property,observed}));
+        await waitRemoved();
+        for(const request of [{text:'Native painted edit'},q]){
+          r=await pointAt(page,request);
+          assert(!r.ok&&r.reason==='unverifiable-visible-label'&&!await get(),'invisible native value falsely verified '+JSON.stringify({type,appearance,property,r}));
+        }
+        await page.evaluate(property=>{document.getElementById('native-paint-target').style[property]='';},property);
+        r=await pointAt(page,q);assert(r.ok,'restored native value did not mark: '+JSON.stringify({type,appearance,property,r}));
+      }
+      await page.evaluate(()=>document.getElementById('native-paint-target').remove());await waitRemoved();
+    }
+  }
+  console.log('PASS native button/submit/reset transparent color/fill/zero font rejects and withdraws with default and none appearance; restoration works');
+  for(const [property,value] of [['color','transparent'],['webkitTextFillColor','transparent'],['fontSize','0px']]){
+    r=await pointAt(page,{selector:'#edit',text:'Edit'});assert(r.ok,'HTML contrast initially missing');
+    await page.evaluate(({property,value})=>{document.getElementById('edit').style[property]=value;},{property,value});await waitRemoved();
+    r=await pointAt(page,{text:'Edit'});assert(!r.ok&&r.reason==='unverifiable-visible-label'&&!await get(),'HTML transparent text contrast failed');
+    await page.evaluate(property=>{document.getElementById('edit').style[property]='';},property);
+  }
+  console.log('PASS ordinary HTML transparent text contrast remains consistent');
+
   // Pure-text lookup must cover the native button family, including
   // mixed HTML/input same-name ambiguity. A text input is not a button.
   for(const type of ['button','submit','reset']){
@@ -296,6 +444,30 @@ try{
   }
   await page.evaluate(()=>{document.getElementById('boxless-upper-wrap').remove();document.getElementById('boxless-lower-wrap').remove();});await waitRemoved();
   console.log('PASS visible boxless opacity/content-visibility candidates are ambiguous, both positions; true hiding and explicit selector controls');
+  // Chromium does not suppress descendants of a non-replaced inline span
+  // merely because content-visibility:hidden is declared on that span.
+  await page.evaluate(()=>{
+    for(const [id,top] of [['inline-upper',50],['inline-lower',125]]){
+      const wrap=document.createElement('span');wrap.id=id+'-wrap';
+      const button=document.createElement('button');button.id=id;button.textContent='Inline save';
+      Object.assign(button.style,{position:'fixed',left:'280px',top:top+'px',width:'160px',height:'48px'});
+      wrap.append(button);document.body.append(wrap);
+    }
+  });
+  for(const id of ['inline-upper','inline-lower']){
+    await page.evaluate(id=>{const wrap=document.getElementById(id+'-wrap');wrap.style.display='inline';wrap.style.contentVisibility='hidden';},id);
+    const observed=await realBoxlessVisibility(id);
+    assert(observed.hit&&observed.visible&&observed.ratio===1,'ordinary inline actual paint fixture incorrect '+JSON.stringify(observed));
+    r=await pointAt(page,{text:'Inline save'});
+    assert(!r.ok&&r.reason==='ambiguous'&&r.matches===2&&!await get(),'inline content-visibility erased visible candidate: '+JSON.stringify(r));
+    r=await pointAt(page,{selector:'#'+id,text:'Inline save'});assert(r.ok,'visible inline child explicit selector failed');await checkTip(id);
+    await page.evaluate(id=>document.getElementById(id+'-wrap').style.display='inline-block',id);
+    r=await pointAt(page,{text:'Inline save'});assert(r.ok,'truly hidden inline-block child wrongly counted');await checkTip(id==='inline-upper'?'inline-lower':'inline-upper');
+    await page.evaluate(id=>{const wrap=document.getElementById(id+'-wrap');wrap.style.display='inline';wrap.style.contentVisibility='visible';},id);
+  }
+  await page.evaluate(()=>{document.getElementById('inline-upper-wrap').remove();document.getElementById('inline-lower-wrap').remove();});await waitRemoved();
+  console.log('PASS ordinary inline content-visibility:hidden leaves painted same-name controls ambiguous; inline-block true hiding contrast');
+
   r=await pointAt(page,{selector:'#edit'});assert(r.ok,'edit selector missing');
   await page.evaluate(()=>document.querySelector('#edit').id='edit-other');
   await waitRemoved();
@@ -747,4 +919,24 @@ try{
   assert(propagated.visible&&propagated.height>=4,'ordinary body overflow propagation fixture wrong: '+JSON.stringify(propagated));
   r=await pointAt(page,{text:'Body clip target'});assert(r.ok,'ordinary body overflow incorrectly treated as own paint clip');
   console.log('PASS body paint containment 8→3/2px withdraws, 4px floor, ordinary viewport-propagated overflow unaffected');
+  for(const rootOverflow of ['hidden','auto','clip']){
+    await page.evaluate(rootOverflow=>{
+      document.documentElement.style.overflow=rootOverflow;document.body.style.contain='none';document.body.style.overflow='hidden';
+    },rootOverflow);
+    for(const height of [3,2]){
+      await bodyHeight(8);r=await pointAt(page,{text:'Body clip target'});assert(r.ok,'body own overflow initial 8px failed: '+JSON.stringify({rootOverflow,r}));
+      await bodyHeight(height);
+      const observed=await bodyIntersection();
+      assert(observed.height===height&&observed.visible&&Math.abs(observed.ratio-height/20)<.001,'body own overflow measurable fixture wrong: '+JSON.stringify({rootOverflow,observed}));
+      await waitRemoved();
+      r=await pointAt(page,{text:'Body clip target'});assert(!r.ok&&!await get(),'body own overflow retry falsely drew');
+    }
+    await bodyHeight(4);r=await pointAt(page,{text:'Body clip target'});assert(r.ok,'body own overflow exact 4px wrongly rejected');
+  }
+  await page.evaluate(()=>{document.documentElement.style.overflow='visible';document.body.style.overflow='hidden';document.body.style.height='3px';document.getElementById('body-target').style.top='0';});
+  const rootVisible=await bodyIntersection();
+  assert(rootVisible.visible&&rootVisible.height===20,'visible root propagation control incorrect: '+JSON.stringify(rootVisible));
+  r=await pointAt(page,{text:'Body clip target'});assert(r.ok,'visible root propagated overflow should not clip target');
+  console.log('PASS body own overflow under html hidden/auto/clip 8→3/2px, 4px boundary; html visible propagation stays 20px');
+
 }catch(e){console.error(e);throw e;}finally{await task.finish({keep:[]});}
